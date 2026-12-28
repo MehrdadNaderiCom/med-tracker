@@ -2582,6 +2582,9 @@ export default function MedTrackApp() {
 
   const careDayKey = careDayState?.key ?? "";
   const todayKey = careDayKey;
+  const reopenKey = today && todayKey && todayKey === getNextCareDayKey(getDefaultCareDayKey(today))
+    ? getDefaultCareDayKey(today)
+    : null;
   const todayLabel = careDayKey
     ? (formatDateKey(careDayKey, {
         weekday: "long",
@@ -3844,6 +3847,28 @@ export default function MedTrackApp() {
     });
   }
 
+  function handleReopenCareDay() {
+    if (!reopenKey || !careDayState) return;
+    const label = formatCareDayDate(reopenKey);
+    if (!window.confirm(`Reopen ${label}? All entries will stay on their original dates.`)) return;
+
+    const now = new Date();
+    const current = careDayStateRef.current;
+    if (
+      current?.mutationId !== careDayState.mutationId ||
+      current.key !== getNextCareDayKey(reopenKey) ||
+      getDefaultCareDayKey(now) !== reopenKey
+    ) {
+      setToday(now);
+      toast.error("The care day has changed. Check the current date.");
+      return;
+    }
+    moveToCareDay(reopenKey, now);
+    setToday(now);
+    notifiedReminderKeys.current.clear();
+    toast.success(`Reopened ${label}`);
+  }
+
   function handleEndCareDay() {
     const currentState = careDayStateRef.current;
     if (!todayKey || !currentState) {
@@ -4805,6 +4830,22 @@ export default function MedTrackApp() {
           ref={pageContentRef}
           className="px-4 py-5 pb-28 sm:px-6 lg:px-8 lg:py-8 lg:pb-8"
         >
+          {activeTab === "dashboard" && reopenKey && (
+            <div className="mx-auto mb-4 flex max-w-7xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
+              <div>
+                <p className="font-semibold">You opened the next care day early.</p>
+                <p>Reopening keeps all entries on their original dates.</p>
+              </div>
+              <button
+                type="button"
+                onClick={handleReopenCareDay}
+                className="min-h-11 rounded-xl bg-emerald-700 px-4 py-2 font-semibold text-white hover:bg-emerald-800"
+              >
+                Reopen {formatCareDayDate(reopenKey)}
+              </button>
+            </div>
+          )}
+
           {activeTab === "dashboard" && (
             <DashboardView
               activeMedicationCount={activeMedications.length}
