@@ -4634,15 +4634,19 @@ export default function MedTrackApp() {
     toast.success("Step moved back to pending");
   }
 
-  function handleMarkPastAsTaken(entry: TodayMedication, dateKey: string) {
-    if (isAvoidanceEntry(entry)) {
-      toast.error("Hookah outcomes cannot be added through medication backfill");
+  function handleHistoryEntry(entry: TodayMedication, dateKey: string, status: "taken" | "lapse") {
+    const avoidance = isAvoidanceEntry(entry);
+    if (!normalizeOptionalDateKey(dateKey) || dateKey !== entry.dateKey ||
+        dateKey > todayKey || dateKey > getDefaultCareDayKey(new Date()) ||
+        (status === "lapse" && !avoidance) || isEntryResolved(entry) ||
+        getTodayMedicationLogs(logs, entry.medication, entry.scheduleType, dateKey, entry.time).length) {
+      toast.error("Check the date and existing records before adding an entry.");
       return;
     }
-    if (entry.isTaken) {
-      toast.error("This dose is already marked as taken for that care day");
-      return;
-    }
+    const outcome = avoidance
+      ? status === "lapse" ? "Hookah used" : "Hookah-free"
+      : entry.medication.name + " — " + getEntryScheduleLabel(entry, routineCategories) + " — Done";
+    if (!window.confirm(`Record for ${formatCareDayDate(dateKey)}?\n${outcome}`)) return;
 
     const routineCategory =
       entry.scheduleType === "ordered"
@@ -4666,19 +4670,17 @@ export default function MedTrackApp() {
         entry.scheduleType === "ordered" ? routineCategory?.name : undefined,
       takenAt: new Date().toISOString(),
       date: dateKey,
-      status: "taken",
+      status,
       notes: "Backfilled from History",
     };
 
     setLogs((currentLogs) => [log, ...currentLogs]);
-    toast.success(`${entry.medication.name} backfilled`);
+    toast.success(`${outcome} · ${formatCareDayDate(dateKey)}`);
   }
 
   function handleDeleteLog(log: IntakeLog) {
     const shouldDelete = window.confirm(
-      log.status === "lapse"
-        ? "Delete this recorded hookah-use event? The check-in will return to today's list if it was recorded today."
-        : `Delete the history log for ${log.medicationName}?`,
+      `Remove ${log.status === "lapse" ? "hookah use" : log.medicationName} from ${formatCareDayDate(getIntakeLogCareDayKey(log))}?\n${getLogScheduleLabel(log, routineCategories)}`,
     );
 
     if (!shouldDelete) {
@@ -4959,11 +4961,11 @@ export default function MedTrackApp() {
           {activeTab === "history" && (
             <HistoryView
               logs={sortedLogs}
-              activeMedications={activeMedications}
+              activeMedications={medications}
               careDayKey={todayKey}
               categories={categories}
               routineCategories={routineCategories}
-              onMarkPastAsTaken={handleMarkPastAsTaken}
+              onHistoryEntry={handleHistoryEntry}
               onDeleteLog={handleDeleteLog}
             />
           )}
@@ -6706,7 +6708,7 @@ function HistoryView({
   careDayKey,
   categories,
   routineCategories,
-  onMarkPastAsTaken,
+  onHistoryEntry,
   onDeleteLog,
 }: {
   logs: IntakeLog[];
@@ -6714,15 +6716,18 @@ function HistoryView({
   careDayKey: string;
   categories: MedicationCategoryOption[];
   routineCategories: RoutineCategory[];
-  onMarkPastAsTaken: (entry: TodayMedication, dateKey: string) => void;
+  onHistoryEntry: (entry: TodayMedication, dateKey: string, status: "taken" | "lapse") => void;
   onDeleteLog: (log: IntakeLog) => void;
 }) {
-  const [selectedDate, setSelectedDate] = useState(careDayKey);
-  const backfillEntries = buildMedicationEntriesForDate(
-    activeMedications,
-    logs,
-    selectedDate,
-  ).filter((entry) => !isAvoidanceEntry(entry));
+  const lastDate = getDefaultCareDayKey(new Date());
+  const maxDate = careDayKey < lastDate ? careDayKey : lastDate;
+  const [selectedDate, setSelectedDate] = useState(maxDate);
+  const [showAll, setShowAll] = useState(false);
+  const validDay = normalizeOptionalDateKey(selectedDate) && selectedDate <= maxDate;
+  const visibleLogs = showAll ? logs : logs.filter(log => getIntakeLogCareDayKey(log) === selectedDate);
+  const backfillEntries = validDay
+    ? buildMedicationEntriesForDate(activeMedications, logs, selectedDate)
+    : [];
   const missingEntries = backfillEntries.filter(
     (entry) => !isEntryResolved(entry),
   );
@@ -6735,11 +6740,11 @@ function HistoryView({
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <h2 className="text-lg font-semibold text-zinc-950">
-              Backfill a Care Day
+              Edit a care day
             </h2>
             <p className="mt-1 text-sm text-zinc-500">
-              Pick a day, then mark anything you actually took but forgot to
-              check. Hookah use can only be recorded at the time it happens.
+              Choose a date to correct your checklist without changing the open care day.
+              Remove an incorrect entry before recording its replacement.
             </p>
           </div>
           <label className="block">
@@ -6749,12 +6754,18 @@ function HistoryView({
             <input
               className="w-full rounded-md border border-zinc-200 px-3 py-2.5 text-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 sm:w-48"
               type="date"
+              max={maxDate}
               value={selectedDate}
-              onChange={(event) => setSelectedDate(event.target.value)}
+              onChange={(event) => { setSelectedDate(event.target.value); setShowAll(false); }}
             />
           </label>
         </div>
 
+        <div className="mt-3 flex flex-wrap items-center gap-3 text-sm font-semibold text-emerald-800">
+          <button type="button" className="min-h-11" onClick={() => { setSelectedDate(addCareDays(validDay ? selectedDate : maxDate, -1)); setShowAll(false); }}>Previous care day</button>
+          <button type="button" className="min-h-11" onClick={() => { setSelectedDate(maxDate); setShowAll(false); }}>Today</button>
+          <span className="text-zinc-600">{validDay ? formatCareDayDate(selectedDate) : "Choose a valid date through today."}</span>
+        </div>
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
           <div className="rounded-md bg-zinc-50 p-3">
             <p className="text-xs font-semibold uppercase tracking-normal text-zinc-500">
@@ -6808,19 +6819,40 @@ function HistoryView({
                     {getEntryScheduleLabel(entry, routineCategories)}
                   </p>
                 </div>
-                <button
-                  className={`inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold transition sm:w-auto ${
-                    entry.isTaken
-                      ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
-                      : "bg-emerald-600 text-white hover:bg-emerald-700"
-                  }`}
-                  type="button"
-                  disabled={entry.isTaken}
-                  onClick={() => onMarkPastAsTaken(entry, selectedDate)}
-                >
-                  <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  {entry.isTaken ? "Logged" : "Backfill"}
-                </button>
+                <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                  {isEntryResolved(entry) ? (
+                    <>
+                      <span className={entry.lapseLogId ? "text-rose-700" : "text-emerald-700"}>
+                        {entry.lapseLogId ? "Hookah used" : isAvoidanceEntry(entry) ? "Hookah-free" : "Done"}
+                      </span>
+                      <button type="button" className="min-h-11 rounded-xl border border-rose-200 px-3 text-rose-700"
+                        onClick={() => {
+                          const log = logs.find(item => item.id === (entry.lapseLogId ?? entry.takenLogId));
+                          if (!log) return toast.error("Review the original entry in Activity Logs.");
+                          if (getIntakeLogCareDayKey(log) !== selectedDate) {
+                            toast.info(`This was logged on ${formatCareDayDate(getIntakeLogCareDayKey(log))}. Edit it on that date.`);
+                            return;
+                          }
+                          onDeleteLog(log);
+                        }}>
+                        Remove
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button type="button" className="min-h-11 rounded-xl bg-emerald-700 px-3 text-white"
+                        onClick={() => onHistoryEntry(entry, selectedDate, "taken")}>
+                        {isAvoidanceEntry(entry) ? "Hookah-free" : "Mark done"}
+                      </button>
+                      {isAvoidanceEntry(entry) && (
+                        <button type="button" className="min-h-11 rounded-xl border border-rose-200 px-3 text-rose-700"
+                          onClick={() => onHistoryEntry(entry, selectedDate, "lapse")}>
+                          Hookah used
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
             ))
           )}
@@ -6834,13 +6866,15 @@ function HistoryView({
               Activity Logs
             </h2>
             <p className="text-sm text-zinc-500">
-              Delete a mistaken log or review past care days.
+              {showAll ? "All care days" : validDay ? formatCareDayDate(selectedDate) : "Choose a date"}
             </p>
           </div>
-          <History className="h-5 w-5 text-emerald-700" aria-hidden="true" />
+          <button type="button" className="min-h-11 text-sm font-semibold text-emerald-800" onClick={() => setShowAll(!showAll)}>
+            {showAll ? "Selected day" : "All days"}
+          </button>
         </div>
 
-        {logs.length === 0 ? (
+        {visibleLogs.length === 0 ? (
           <EmptyState
             icon={History}
             title="No intake logs yet"
@@ -6848,7 +6882,7 @@ function HistoryView({
           />
         ) : (
           <div className="space-y-3">
-            {logs.map((log) => {
+            {visibleLogs.map((log) => {
               const category = getMedicationCategoryOption(
                 categories,
                 log.category,
@@ -6896,7 +6930,7 @@ function HistoryView({
                     </div>
                     <p className="mt-1 text-sm text-zinc-600">
                       {isLapse
-                        ? "Negative event recorded at the time it was reported"
+                        ? "Hookah use"
                         : `${log.dosage} ${log.unit} - ${getLogScheduleLabel(log, routineCategories)}`}
                     </p>
                     <p className="mt-1 text-xs font-medium text-zinc-500">
@@ -6906,7 +6940,7 @@ function HistoryView({
                 </div>
                 <div className="flex items-center gap-3">
                   <time className="text-sm font-medium text-zinc-500">
-                    {formatLogDate(log.takenAt)}
+                    {log.notes === "Backfilled from History" && "Entered "}{formatLogDate(log.takenAt)}
                   </time>
                   <button
                     className="flex h-11 w-11 items-center justify-center rounded-xl border border-zinc-200 text-zinc-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
