@@ -2505,7 +2505,6 @@ export default function MedTrackApp() {
   const [careDayEndConfirmation, setCareDayEndConfirmation] = useState<{
     expectedState: CareDayState;
     nextKey: string;
-    pendingCount: number;
   } | null>(null);
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(
     DEFAULT_REMINDER_SETTINGS,
@@ -3819,6 +3818,10 @@ export default function MedTrackApp() {
     }
 
     const now = new Date();
+    if (getDefaultCareDayKey(now) !== expectedState.key) {
+      toast.error("The care day changed. Check the date and try again.");
+      return;
+    }
     const advancedState = moveToCareDay(nextCareDayKey, now);
     if (!advancedState) {
       toast.error("The care day is still loading");
@@ -3871,7 +3874,7 @@ export default function MedTrackApp() {
 
   function handleEndCareDay() {
     const currentState = careDayStateRef.current;
-    if (!todayKey || !currentState) {
+    if (!todayKey || !currentState || currentState.key !== todayKey) {
       toast.error("The care day is still loading");
       return;
     }
@@ -3884,16 +3887,10 @@ export default function MedTrackApp() {
       return;
     }
 
-    if (pendingCareDayCount > 0) {
-      setCareDayEndConfirmation({
-        expectedState: currentState,
-        nextKey: nextCareDayKey,
-        pendingCount: pendingCareDayCount,
-      });
-      return;
-    }
-
-    completeCareDayEnd(currentState, nextCareDayKey);
+    setCareDayEndConfirmation({
+      expectedState: currentState,
+      nextKey: nextCareDayKey,
+    });
   }
 
   async function handleEnableNotifications() {
@@ -5011,7 +5008,9 @@ export default function MedTrackApp() {
 
       {careDayEndConfirmation && (
         <CareDayEndDialog
-          pendingCount={careDayEndConfirmation.pendingCount}
+          closingKey={careDayEndConfirmation.expectedState.key}
+          nextKey={careDayEndConfirmation.nextKey}
+          pendingCount={pendingCareDayCount}
           onCancel={() => setCareDayEndConfirmation(null)}
           onConfirm={() => {
             const confirmation = careDayEndConfirmation;
@@ -5030,10 +5029,14 @@ export default function MedTrackApp() {
 }
 
 function CareDayEndDialog({
+  closingKey,
+  nextKey,
   pendingCount,
   onCancel,
   onConfirm,
 }: {
+  closingKey: string;
+  nextKey: string;
   pendingCount: number;
   onCancel: () => void;
   onConfirm: () => void;
@@ -5064,16 +5067,17 @@ function CareDayEndDialog({
             id="end-care-day-title"
             className="text-balance text-xl font-semibold tracking-tight text-zinc-950"
           >
-            End this care day?
+            End care day for {formatDateKey(closingKey, { dateStyle: "full" }) ?? closingKey}?
           </h2>
           <p
             id="end-care-day-description"
             className="mt-2 text-pretty text-sm leading-6 text-zinc-600"
           >
-            <span className="font-semibold text-zinc-800">{pendingLabel}</span>
-            {" "}
-            will remain only in the closed day. The new Care Day starts with
-            zero completed outcomes.
+            {pendingCount > 0 ? `${pendingLabel} will stay on this day. ` : "No pending items. "}
+            Next care day{" "}
+            <strong className="text-zinc-900">
+              {formatDateKey(nextKey, { dateStyle: "full" }) ?? nextKey}
+            </strong>
           </p>
         </div>
 
@@ -5082,14 +5086,14 @@ function CareDayEndDialog({
             className="inline-flex min-h-12 w-full items-center justify-center rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-sm shadow-emerald-700/20 transition hover:bg-emerald-700"
             type="button"
             onClick={onConfirm}
-            autoFocus
           >
-            <span className="whitespace-nowrap">End and start new day</span>
+            End {formatCareDayDate(closingKey)}
           </button>
           <button
             className="inline-flex min-h-12 w-full items-center justify-center rounded-xl border border-zinc-200 bg-white px-4 py-3 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-50"
             type="button"
             onClick={onCancel}
+            autoFocus
           >
             Cancel
           </button>
