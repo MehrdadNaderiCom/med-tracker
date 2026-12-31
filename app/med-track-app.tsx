@@ -3061,75 +3061,32 @@ export default function MedTrackApp() {
     [logs],
   );
 
-  const takenTodayCount = todayMedications.filter(
-    (medication) => medication.isTaken,
-  ).length;
+  const dashboardDay = pastDay ?? todayKey;
+  const dashboardEntries = useMemo(
+    () => pastDay ? buildMedicationEntriesForDate(medications, logs, pastDay) : todayMedications,
+    [pastDay, medications, logs, todayMedications],
+  );
+  const takenTodayCount = dashboardEntries.filter(entry => entry.isTaken).length;
 
   const adherenceStats = useMemo<AdherenceStats>(
     () =>
       getAdherenceStats(
         medications,
         logs,
-        todayKey || getDefaultCareDayKey(today ?? new Date()),
+        dashboardDay || getDefaultCareDayKey(today ?? new Date()),
         7,
       ),
-    [logs, medications, today, todayKey],
+    [logs, medications, today, dashboardDay],
   );
 
-  const orderedMedicationGroups = useMemo<OrderedMedicationGroup[]>(() => {
-    const groups = new Map<string, TodayMedication[]>();
-
-    todayMedications
-      .filter(
-        (entry) =>
-          entry.scheduleType === "ordered" && !isAvoidanceEntry(entry),
-      )
-      .forEach((entry) => {
-        const order = entry.order ?? 1;
-        const routineCategoryId =
-          entry.routineCategoryId ?? DEFAULT_ROUTINE_CATEGORY_ID;
-        const key = `${routineCategoryId}:${order}`;
-        groups.set(key, [...(groups.get(key) ?? []), entry]);
-      });
-
-    return Array.from(groups.entries())
-      .map(([key, entries]) => {
-        const [routineCategoryId, rawOrder] = key.split(":");
-        const order = normalizeOrder(rawOrder);
-        const routineCategory = getRoutineCategoryOption(
-          routineCategories,
-          routineCategoryId,
-        );
-        const sortedEntries = [...entries].sort((first, second) =>
-          first.medication.name.localeCompare(second.medication.name),
-        );
-        const takenCount = sortedEntries.filter((entry) => entry.isTaken).length;
-
-        return {
-          routineCategoryId: routineCategory.id,
-          routineCategoryName: routineCategory.name,
-          order,
-          entries: sortedEntries,
-          takenCount,
-          isTaken: takenCount === sortedEntries.length,
-        };
-      })
-      .sort((first, second) => {
-        const firstRoutine = getRoutineCategoryOption(
-          routineCategories,
-          first.routineCategoryId,
-        );
-        const secondRoutine = getRoutineCategoryOption(
-          routineCategories,
-          second.routineCategoryId,
-        );
-
-        return (
-          firstRoutine.sortOrder - secondRoutine.sortOrder ||
-          first.order - second.order
-        );
-      });
-  }, [routineCategories, todayMedications]);
+  const orderedMedicationGroups = useMemo(
+    () => groupChecklist(todayMedications, routineCategories),
+    [routineCategories, todayMedications],
+  );
+  const dashboardGroups = useMemo(
+    () => pastDay ? groupChecklist(dashboardEntries, routineCategories) : orderedMedicationGroups,
+    [pastDay, dashboardEntries, routineCategories, orderedMedicationGroups],
+  );
 
   const pendingTodayCount = todayMedications.filter(
     (entry) => !isEntryResolved(entry),
@@ -4578,6 +4535,19 @@ export default function MedTrackApp() {
     toast.success("Hookah check-in moved back to pending");
   }
 
+  function undoPastEntries(entries: TodayMedication[]) {
+    if (!pastDay || !entries.length) return;
+    const ids = entries.map(entry => entry.lapseLogId ?? entry.takenLogId);
+    const targets = logs.filter(log => ids.includes(log.id));
+    if (targets.length !== entries.length || targets.some(log => getIntakeLogCareDayKey(log) !== pastDay)) {
+      toast.error("Check the original recording date in History before removing this entry.");
+      return;
+    }
+    if (targets.length === 1) return handleDeleteLog(targets[0]);
+    if (!window.confirm(`Remove these entries from ${formatCareDayDate(pastDay)}?\n${targets.map(log => log.medicationName).join("\n")}`)) return;
+    handleUndoGroupTaken(entries);
+  }
+
   function handleMarkGroupAsTaken(entries: TodayMedication[]) {
     if (!todayKey) {
       toast.error("The schedule is still loading");
@@ -4592,6 +4562,14 @@ export default function MedTrackApp() {
       toast.error("This step is already marked as taken");
       return;
     }
+
+    const targetDay = pastDay ?? todayKey;
+    if (pendingEntries.some(entry => entry.dateKey !== targetDay ||
+        getTodayMedicationLogs(logs, entry.medication, entry.scheduleType, targetDay, entry.time).length)) {
+      toast.error("Check the date and existing entries first.");
+      return;
+    }
+    if (pastDay && !window.confirm(`Mark these items done on ${formatCareDayDate(pastDay)}?\n${pendingEntries.map(entry => entry.medication.name).join("\n")}`)) return;
 
     const takenAt = new Date().toISOString();
     const nextLogs = pendingEntries.map<IntakeLog>((entry) => ({
@@ -4610,9 +4588,9 @@ export default function MedTrackApp() {
         entry.routineCategoryId,
       ).name,
       takenAt,
-      date: todayKey,
+      date: targetDay,
       status: "taken",
-      notes: entry.medication.notes || undefined,
+      notes: pastDay ? "Backfilled from History" : entry.medication.notes || undefined,
     }));
 
     setLogs((currentLogs) => [...nextLogs, ...currentLogs]);
@@ -4861,28 +4839,30 @@ export default function MedTrackApp() {
             </div>
           )}
 
-          {activeTab === "dashboard" && !pastDay && (
+          {activeTab === "dashboard" && (
             <DashboardView
-              activeMedicationCount={activeMedications.length}
-              todayMedications={todayMedications}
-              orderedMedicationGroups={orderedMedicationGroups}
+              key={dashboardDay}
+              historical={Boolean(pastDay)}
+              activeMedicationCount={pastDay ? medications.filter(item => isMedicationTrackableOnDate(item, pastDay)).length : activeMedications.length}
+              todayMedications={dashboardEntries}
+              orderedMedicationGroups={dashboardGroups}
               takenTodayCount={takenTodayCount}
-              pendingTodayCount={pendingTodayCount}
-              careDayLabel={todayLabel}
+              pendingTodayCount={pastDay ? dashboardEntries.filter(entry => !isEntryResolved(entry)).length : pendingTodayCount}
+              careDayLabel={pastDay ? formatCareDayDate(pastDay) : todayLabel}
               currentClockLabel={currentClockLabel}
               adherenceStats={adherenceStats}
               reminderSettings={reminderSettings}
               healthData={healthData}
               now={today}
-              careDayKey={todayKey}
+              careDayKey={dashboardDay}
               categories={categories}
               routineCategories={routineCategories}
-              onMarkAsTaken={handleMarkAsTaken}
-              onUndoTaken={handleUndoTaken}
-              onRecordAvoidanceLapse={handleRecordAvoidanceLapse}
-              onUndoAvoidanceOutcome={handleUndoAvoidanceOutcome}
+              onMarkAsTaken={pastDay ? entry => handleHistoryEntry(entry, pastDay, "taken") : handleMarkAsTaken}
+              onUndoTaken={pastDay ? entry => undoPastEntries([entry]) : handleUndoTaken}
+              onRecordAvoidanceLapse={pastDay ? entry => handleHistoryEntry(entry, pastDay, "lapse") : handleRecordAvoidanceLapse}
+              onUndoAvoidanceOutcome={pastDay ? entry => undoPastEntries([entry]) : handleUndoAvoidanceOutcome}
               onMarkGroupAsTaken={handleMarkGroupAsTaken}
-              onUndoGroupTaken={handleUndoGroupTaken}
+              onUndoGroupTaken={pastDay ? undoPastEntries : handleUndoGroupTaken}
               onAddMedication={() => handleTabChange("add")}
               onOpenReports={() => handleTabChange("reports")}
               onOpenHealth={() => handleTabChange("health")}
@@ -4971,10 +4951,8 @@ export default function MedTrackApp() {
             />
           )}
 
-          {(activeTab === "history" || (activeTab === "dashboard" && pastDay)) && (
+          {activeTab === "history" && (
             <HistoryView
-              key={pastDay ?? "history"}
-              dashboardDate={activeTab === "dashboard" ? pastDay : null}
               logs={sortedLogs}
               activeMedications={medications}
               careDayKey={todayKey}
@@ -5401,7 +5379,63 @@ function MoreView({
   );
 }
 
+function groupChecklist(todayMedications: TodayMedication[], routineCategories: RoutineCategory[]): OrderedMedicationGroup[] {
+    const groups = new Map<string, TodayMedication[]>();
+
+    todayMedications
+      .filter(
+        (entry) =>
+          entry.scheduleType === "ordered" && !isAvoidanceEntry(entry),
+      )
+      .forEach((entry) => {
+        const order = entry.order ?? 1;
+        const routineCategoryId =
+          entry.routineCategoryId ?? DEFAULT_ROUTINE_CATEGORY_ID;
+        const key = `${routineCategoryId}:${order}`;
+        groups.set(key, [...(groups.get(key) ?? []), entry]);
+      });
+
+    return Array.from(groups.entries())
+      .map(([key, entries]) => {
+        const [routineCategoryId, rawOrder] = key.split(":");
+        const order = normalizeOrder(rawOrder);
+        const routineCategory = getRoutineCategoryOption(
+          routineCategories,
+          routineCategoryId,
+        );
+        const sortedEntries = [...entries].sort((first, second) =>
+          first.medication.name.localeCompare(second.medication.name),
+        );
+        const takenCount = sortedEntries.filter((entry) => entry.isTaken).length;
+
+        return {
+          routineCategoryId: routineCategory.id,
+          routineCategoryName: routineCategory.name,
+          order,
+          entries: sortedEntries,
+          takenCount,
+          isTaken: takenCount === sortedEntries.length,
+        };
+      })
+      .sort((first, second) => {
+        const firstRoutine = getRoutineCategoryOption(
+          routineCategories,
+          first.routineCategoryId,
+        );
+        const secondRoutine = getRoutineCategoryOption(
+          routineCategories,
+          second.routineCategoryId,
+        );
+
+        return (
+          firstRoutine.sortOrder - secondRoutine.sortOrder ||
+          first.order - second.order
+        );
+      });
+}
+
 function DashboardView({
+  historical,
   activeMedicationCount,
   todayMedications,
   orderedMedicationGroups,
@@ -5427,6 +5461,7 @@ function DashboardView({
   onOpenHealth,
   onEndCareDay,
 }: {
+  historical: boolean;
   activeMedicationCount: number;
   todayMedications: TodayMedication[];
   orderedMedicationGroups: OrderedMedicationGroup[];
@@ -5520,9 +5555,9 @@ function DashboardView({
   return (
     <div className="mx-auto max-w-7xl">
       <PageHeader
-        title="Today"
-        description="Your daily care checklist"
-        action={
+        title={historical ? formatDateKey(careDayKey, { dateStyle: "full" }) ?? careDayLabel : "Today"}
+        description={historical ? "Editing a previous care day" : "Your daily care checklist"}
+        action={!historical && (
           <div className="hidden gap-2 lg:flex">
             <button
               className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-sm font-semibold whitespace-nowrap text-zinc-700 transition hover:border-emerald-200 hover:bg-emerald-50"
@@ -5541,18 +5576,19 @@ function DashboardView({
               Add medication
             </button>
           </div>
-        }
+        )}
       />
 
-      <DashboardHealthCard
+      {!historical && <DashboardHealthCard
         healthData={healthData}
         now={now}
         careDayKey={careDayKey}
         onOpenHealth={onOpenHealth}
-      />
+      />}
 
       {avoidanceEntries.length > 0 && (
         <AvoidanceCheckInCard
+          historical={historical}
           entries={avoidanceEntries}
           onRecordLapse={onRecordAvoidanceLapse}
           onRecordSuccess={onMarkAsTaken}
@@ -5576,6 +5612,7 @@ function DashboardView({
                 </span>
               </div>
               <p className="mt-1 text-xs leading-5 text-zinc-500 sm:max-w-2xl sm:text-sm sm:leading-6">
+                {historical ? <strong className="text-amber-800">Changes apply only to {careDayLabel}.</strong> : <>
                 <span className="sm:hidden">
                   {currentClockLabel} Iran · open past midnight
                 </span>
@@ -5583,7 +5620,7 @@ function DashboardView({
                   Current clock: {currentClockLabel} Iran time. This care day stays open
                   past midnight and rolls over automatically after noon tomorrow,
                   unless you end it manually.
-                </span>
+                </span></>}
               </p>
             </div>
           </div>
@@ -5599,7 +5636,7 @@ function DashboardView({
       <div className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-4">
         <StatTile
           icon={CalendarDays}
-          label="Due today"
+          label={historical ? "Scheduled" : "Due today"}
           value={todayMedications.length}
           tone="emerald"
         />
@@ -5649,10 +5686,10 @@ function DashboardView({
           {todayMedications.length === 0 ? (
             <EmptyState
               icon={Pill}
-              title="No items scheduled today"
-              description="Add a medication or care routine to build today's checklist."
+              title="No items scheduled"
+              description={historical ? "No checklist for this care day." : "Add a medication or care routine to build today's checklist."}
               actionLabel="Add medication"
-              onAction={onAddMedication}
+              onAction={historical ? undefined : onAddMedication}
             />
           ) : (
             <div className="space-y-4">
@@ -5726,7 +5763,7 @@ function DashboardView({
                       </span>
                       <span className="min-w-0">
                         <span className="block text-sm font-semibold text-zinc-950">
-                          Completed today
+                          {historical ? "Completed" : "Completed today"}
                         </span>
                         <span className="block text-xs font-medium text-zinc-500">
                           {`${completedChecklistCount} ${
@@ -5825,7 +5862,7 @@ function DashboardView({
           <section className="rounded-lg border border-zinc-200 bg-white p-4 shadow-sm">
             <div className="flex items-center gap-2">
               <BellRing className="h-4 w-4 text-amber-700" />
-              <h2 className="font-semibold text-zinc-950">Reminders</h2>
+              <h2 className="font-semibold text-zinc-950">{historical ? "Unrecorded steps" : "Reminders"}</h2>
             </div>
             <div className="mt-4 space-y-2">
               {pendingGroups.length === 0 ? (
@@ -5842,10 +5879,10 @@ function DashboardView({
                       <span className="font-semibold text-zinc-900">
                         {group.routineCategoryName}
                       </span>
-                      <span className="text-xs font-semibold text-zinc-500">
+                      {!historical && <span className="text-xs font-semibold text-zinc-500">
                         {reminderSettings.reminderTimes[group.routineCategoryId] ||
                           "No time"}
-                      </span>
+                      </span>}
                     </div>
                     <p className="mt-1 text-zinc-500">
                       Step {group.order}: {group.entries.length - group.takenCount}{" "}
@@ -5863,11 +5900,13 @@ function DashboardView({
 }
 
 function AvoidanceCheckInCard({
+  historical,
   entries,
   onRecordLapse,
   onRecordSuccess,
   onUndo,
 }: {
+  historical: boolean;
   entries: TodayMedication[];
   onRecordLapse: (entry: TodayMedication) => void;
   onRecordSuccess: (entry: TodayMedication) => void;
@@ -5882,8 +5921,7 @@ function AvoidanceCheckInCard({
         <div className="min-w-0 flex-1">
           <h2 className="font-semibold text-zinc-950">Hookah check-in</h2>
           <p className="mt-1 text-sm leading-5 text-zinc-600">
-            If you smoke, log it immediately. This records a negative event,
-            saves the time, and removes the check-in from pending.
+            {historical ? "Record what happened on this care day." : "If you smoke, log it immediately. This records a negative event, saves the time, and removes the check-in from pending."}
           </p>
         </div>
       </div>
@@ -5914,7 +5952,7 @@ function AvoidanceCheckInCard({
                       Hookah use recorded
                     </p>
                     <p className="mt-0.5 text-sm text-rose-800">
-                      {recordedTime
+                      {historical ? "Recorded for this care day" : recordedTime
                         ? `Recorded today at ${recordedTime}`
                         : "Recorded today"}
                       . This is not counted as a completed task.
@@ -5951,7 +5989,7 @@ function AvoidanceCheckInCard({
                       Hookah-free day recorded
                     </p>
                     <p className="mt-0.5 text-sm text-emerald-800">
-                      Today is saved as a hookah-free day.
+                      This care day is saved as hookah-free.
                     </p>
                   </div>
                 </div>
@@ -5973,9 +6011,9 @@ function AvoidanceCheckInCard({
               className="rounded-lg border border-zinc-200 bg-zinc-50 p-3"
             >
               <div>
-                <p className="font-semibold text-zinc-950">Hookah-free today?</p>
+                <p className="font-semibold text-zinc-950">Hookah-free on this care day?</p>
                 <p className="mt-1 text-sm text-zinc-600">
-                  One tap records what happened. No confirmation is required.
+                  {historical ? "Confirm the selected date before saving." : "One tap records what happened. No confirmation is required."}
                 </p>
               </div>
               <div className="mt-3 grid gap-2">
@@ -5983,7 +6021,7 @@ function AvoidanceCheckInCard({
                   className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-rose-700"
                   type="button"
                   onClick={() => onRecordLapse(entry)}
-                  aria-label="Log hookah use now"
+                  aria-label="Log hookah use"
                 >
                   <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span className="text-center leading-snug" dir="auto">
@@ -5998,7 +6036,7 @@ function AvoidanceCheckInCard({
                 >
                   <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span className="text-center leading-snug">
-                    End day: I stayed hookah-free
+                    I stayed hookah-free
                   </span>
                 </button>
               </div>
@@ -6760,7 +6798,6 @@ function CareDayNavigation({ current, selected, onSelect }: {
 }
 
 function HistoryView({
-  dashboardDate,
   logs,
   activeMedications,
   careDayKey,
@@ -6769,7 +6806,6 @@ function HistoryView({
   onHistoryEntry,
   onDeleteLog,
 }: {
-  dashboardDate: string | null;
   logs: IntakeLog[];
   activeMedications: Medication[];
   careDayKey: string;
@@ -6780,8 +6816,7 @@ function HistoryView({
 }) {
   const lastDate = getDefaultCareDayKey(new Date());
   const maxDate = careDayKey < lastDate ? careDayKey : lastDate;
-  const [historyDate, setSelectedDate] = useState(maxDate);
-  const selectedDate = dashboardDate ?? historyDate;
+  const [selectedDate, setSelectedDate] = useState(maxDate);
   const [showAll, setShowAll] = useState(false);
   const validDay = normalizeOptionalDateKey(selectedDate) && selectedDate <= maxDate;
   const visibleLogs = showAll ? logs : logs.filter(log => getIntakeLogCareDayKey(log) === selectedDate);
@@ -6794,15 +6829,9 @@ function HistoryView({
 
   return (
     <div className="mx-auto max-w-6xl">
-      {dashboardDate ? (
-        <div role="status" className="mb-3 rounded-xl bg-amber-50 p-4 text-amber-950">
-          <h1 className="text-lg font-bold">Editing {formatDateKey(dashboardDate, { dateStyle: "full" })}</h1>
-          <p className="text-sm">Changes apply only to this care day.</p>
-        </div>
-      ) : <PageHeader title="History" description="Past care and event logs" />}
+      <PageHeader title="History" description="Past care and event logs" />
 
       <section className="mb-5 rounded-lg border border-emerald-100 bg-white p-4 shadow-sm sm:p-5">
-        {!dashboardDate && (<>
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <h2 className="text-lg font-semibold text-zinc-950">
@@ -6832,7 +6861,6 @@ function HistoryView({
           <button type="button" className="min-h-11" onClick={() => { setSelectedDate(maxDate); setShowAll(false); }}>Today</button>
           <span className="text-zinc-600">{validDay ? formatCareDayDate(selectedDate) : "Choose a valid date through today."}</span>
         </div>
-        </>)}
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
           <div className="rounded-md bg-zinc-50 p-3">
             <p className="text-xs font-semibold uppercase tracking-normal text-zinc-500">
@@ -6936,9 +6964,9 @@ function HistoryView({
               {showAll ? "All care days" : validDay ? formatCareDayDate(selectedDate) : "Choose a date"}
             </p>
           </div>
-          {!dashboardDate && <button type="button" className="min-h-11 text-sm font-semibold text-emerald-800" onClick={() => setShowAll(!showAll)}>
+          <button type="button" className="min-h-11 text-sm font-semibold text-emerald-800" onClick={() => setShowAll(!showAll)}>
             {showAll ? "Selected day" : "All days"}
-          </button>}
+          </button>
         </div>
 
         {visibleLogs.length === 0 ? (
