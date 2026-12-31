@@ -8,6 +8,8 @@ import {
   Bell,
   BellRing,
   CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -2481,6 +2483,7 @@ export default function MedTrackApp() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [reviewDate, setReviewDate] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>("dashboard");
   const [medications, setMedications] = useState<Medication[]>([]);
   const [logs, setLogs] = useState<IntakeLog[]>([]);
@@ -2554,6 +2557,7 @@ export default function MedTrackApp() {
 
   function handleTabChange(nextTab: TabId) {
     const didChange = nextTab !== activeTab;
+    setReviewDate(null);
     setActiveTab(nextTab);
 
     window.requestAnimationFrame(() => {
@@ -2581,6 +2585,7 @@ export default function MedTrackApp() {
 
   const careDayKey = careDayState?.key ?? "";
   const todayKey = careDayKey;
+  const pastDay = reviewDate && reviewDate < todayKey ? reviewDate : null;
   const reopenKey = today && todayKey && todayKey === getNextCareDayKey(getDefaultCareDayKey(today))
     ? getDefaultCareDayKey(today)
     : null;
@@ -3799,6 +3804,7 @@ export default function MedTrackApp() {
     setIsAuthenticated(false);
     setUsername("");
     setPassword("");
+    setReviewDate(null);
     setActiveTab("dashboard");
     toast.success("Signed out");
   }
@@ -4829,7 +4835,17 @@ export default function MedTrackApp() {
           ref={pageContentRef}
           className="px-4 py-5 pb-28 sm:px-6 lg:px-8 lg:py-8 lg:pb-8"
         >
-          {activeTab === "dashboard" && reopenKey && (
+          {activeTab === "dashboard" && (
+            <CareDayNavigation
+              current={todayKey}
+              selected={pastDay ?? todayKey}
+              onSelect={(key) => {
+                setReviewDate(key === todayKey ? null : key);
+                window.scrollTo({ top: 0, behavior: "instant" });
+              }}
+            />
+          )}
+          {activeTab === "dashboard" && !pastDay && reopenKey && (
             <div className="mx-auto mb-4 flex max-w-7xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
               <div>
                 <p className="font-semibold">You opened the next care day early.</p>
@@ -4845,7 +4861,7 @@ export default function MedTrackApp() {
             </div>
           )}
 
-          {activeTab === "dashboard" && (
+          {activeTab === "dashboard" && !pastDay && (
             <DashboardView
               activeMedicationCount={activeMedications.length}
               todayMedications={todayMedications}
@@ -4955,8 +4971,10 @@ export default function MedTrackApp() {
             />
           )}
 
-          {activeTab === "history" && (
+          {(activeTab === "history" || (activeTab === "dashboard" && pastDay)) && (
             <HistoryView
+              key={pastDay ?? "history"}
+              dashboardDate={activeTab === "dashboard" ? pastDay : null}
               logs={sortedLogs}
               activeMedications={medications}
               careDayKey={todayKey}
@@ -6706,7 +6724,43 @@ function MedicationFormView({
   );
 }
 
+function CareDayNavigation({ current, selected, onSelect }: {
+  current: string;
+  selected: string;
+  onSelect: (key: string) => void;
+}) {
+  const yesterday = addCareDays(current, -1);
+  const isToday = selected === current;
+  return (
+    <nav aria-label="Care day" className="sticky top-0 z-30 mx-auto mb-4 flex max-w-7xl flex-wrap items-center gap-2 rounded-2xl border border-emerald-100 bg-white p-2 shadow-sm">
+      <button type="button" aria-pressed={isToday} onClick={() => onSelect(current)}
+        className="min-h-12 flex-1 rounded-xl bg-emerald-700 px-4 text-lg font-bold text-white hover:bg-emerald-800 sm:flex-none sm:px-8">
+        {isToday ? "Today" : "← Today"}
+      </button>
+      <button type="button" aria-pressed={selected === yesterday} onClick={() => onSelect(yesterday)}
+        className="min-h-12 flex-1 rounded-xl bg-zinc-100 px-3 text-sm font-semibold text-zinc-800 aria-pressed:bg-amber-100 sm:flex-none">
+        Yesterday
+      </button>
+      <div className="flex w-full items-center justify-between gap-1 sm:ml-auto sm:w-auto">
+        <button type="button" aria-label="Previous care day" className="grid size-11 place-items-center rounded-xl hover:bg-zinc-100" onClick={() => onSelect(addCareDays(selected, -1))}>
+          <ChevronLeft className="size-5" />
+        </button>
+        <input type="date" aria-label="Choose care day" value={selected} max={current}
+          className="min-h-11 min-w-0 flex-1 rounded-xl border border-zinc-200 bg-white px-2 text-center text-base font-semibold text-zinc-900"
+          onChange={(event) => {
+            const value = event.target.value;
+            if (normalizeOptionalDateKey(value) && value <= current) onSelect(value);
+          }} />
+        <button type="button" aria-label="Next care day" disabled={isToday} className="grid size-11 place-items-center rounded-xl hover:bg-zinc-100 disabled:opacity-25" onClick={() => onSelect(addCareDays(selected, 1))}>
+          <ChevronRight className="size-5" />
+        </button>
+      </div>
+    </nav>
+  );
+}
+
 function HistoryView({
+  dashboardDate,
   logs,
   activeMedications,
   careDayKey,
@@ -6715,6 +6769,7 @@ function HistoryView({
   onHistoryEntry,
   onDeleteLog,
 }: {
+  dashboardDate: string | null;
   logs: IntakeLog[];
   activeMedications: Medication[];
   careDayKey: string;
@@ -6725,7 +6780,8 @@ function HistoryView({
 }) {
   const lastDate = getDefaultCareDayKey(new Date());
   const maxDate = careDayKey < lastDate ? careDayKey : lastDate;
-  const [selectedDate, setSelectedDate] = useState(maxDate);
+  const [historyDate, setSelectedDate] = useState(maxDate);
+  const selectedDate = dashboardDate ?? historyDate;
   const [showAll, setShowAll] = useState(false);
   const validDay = normalizeOptionalDateKey(selectedDate) && selectedDate <= maxDate;
   const visibleLogs = showAll ? logs : logs.filter(log => getIntakeLogCareDayKey(log) === selectedDate);
@@ -6738,9 +6794,15 @@ function HistoryView({
 
   return (
     <div className="mx-auto max-w-6xl">
-      <PageHeader title="History" description="Past care and event logs" />
+      {dashboardDate ? (
+        <div role="status" className="mb-3 rounded-xl bg-amber-50 p-4 text-amber-950">
+          <h1 className="text-lg font-bold">Editing {formatDateKey(dashboardDate, { dateStyle: "full" })}</h1>
+          <p className="text-sm">Changes apply only to this care day.</p>
+        </div>
+      ) : <PageHeader title="History" description="Past care and event logs" />}
 
       <section className="mb-5 rounded-lg border border-emerald-100 bg-white p-4 shadow-sm sm:p-5">
+        {!dashboardDate && (<>
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <h2 className="text-lg font-semibold text-zinc-950">
@@ -6770,6 +6832,7 @@ function HistoryView({
           <button type="button" className="min-h-11" onClick={() => { setSelectedDate(maxDate); setShowAll(false); }}>Today</button>
           <span className="text-zinc-600">{validDay ? formatCareDayDate(selectedDate) : "Choose a valid date through today."}</span>
         </div>
+        </>)}
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
           <div className="rounded-md bg-zinc-50 p-3">
             <p className="text-xs font-semibold uppercase tracking-normal text-zinc-500">
@@ -6873,9 +6936,9 @@ function HistoryView({
               {showAll ? "All care days" : validDay ? formatCareDayDate(selectedDate) : "Choose a date"}
             </p>
           </div>
-          <button type="button" className="min-h-11 text-sm font-semibold text-emerald-800" onClick={() => setShowAll(!showAll)}>
+          {!dashboardDate && <button type="button" className="min-h-11 text-sm font-semibold text-emerald-800" onClick={() => setShowAll(!showAll)}>
             {showAll ? "Selected day" : "All days"}
-          </button>
+          </button>}
         </div>
 
         {visibleLogs.length === 0 ? (
