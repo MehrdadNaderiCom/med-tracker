@@ -1814,14 +1814,18 @@ function DeleteButton({ label, onDelete }: { label: string; onDelete: () => void
 
 function WeightForm({
   now,
+  initial,
+  selectedDay,
   onAdd,
 }: {
   now: Date;
+  initial?: WeightEntry;
+  selectedDay?: string;
   onAdd: (entry: WeightEntry) => MaybePromise;
 }) {
-  const [weight, setWeight] = useState("");
-  const [measuredAt, setMeasuredAt] = useState(() => toDateTimeLocal(now));
-  const [notes, setNotes] = useState("");
+  const [weight, setWeight] = useState(String(initial?.weightKg ?? ""));
+  const [measuredAt, setMeasuredAt] = useState(() => initial && initial.measuredAt.includes("T") ? toDateTimeLocal(new Date(initial.measuredAt)) : selectedDay ? selectedDay + "T12:00" : toDateTimeLocal(now));
+  const [notes, setNotes] = useState(initial?.notes ?? "");
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -1924,15 +1928,17 @@ function WeightForm({
 function BloodPressureForm({
   now,
   settings,
+  selectedDay,
   resumeSession,
   onAdd,
 }: {
   now: Date;
   settings: HealthSettings;
+  selectedDay?: string;
   resumeSession?: BloodPressureSession;
   onAdd: (session: BloodPressureSession) => MaybePromise;
 }) {
-  const currentHour = tehranHour(now);
+  const currentHour = selectedDay ? 12 : tehranHour(now);
   const defaultPeriod: BloodPressurePeriod =
     currentHour < 5 || currentHour >= 18
       ? "evening"
@@ -1942,7 +1948,7 @@ function BloodPressureForm({
   const [measuredAt, setMeasuredAt] = useState(() =>
     resumeSession
       ? toDateTimeLocal(new Date(resumeSession.measuredAt))
-      : toDateTimeLocal(now),
+      : selectedDay ? selectedDay + "T12:00" : toDateTimeLocal(now),
   );
   const [period, setPeriod] = useState<BloodPressurePeriod>(
     resumeSession?.period ?? defaultPeriod,
@@ -1958,9 +1964,9 @@ function BloodPressureForm({
       ? String(resumeSession.readings[0].pulseBpm)
       : "",
   );
-  const [secondSystolic, setSecondSystolic] = useState("");
-  const [secondDiastolic, setSecondDiastolic] = useState("");
-  const [secondPulse, setSecondPulse] = useState("");
+  const [secondSystolic, setSecondSystolic] = useState(selectedDay ? String(resumeSession?.readings[1]?.systolic ?? "") : "");
+  const [secondDiastolic, setSecondDiastolic] = useState(selectedDay ? String(resumeSession?.readings[1]?.diastolic ?? "") : "");
+  const [secondPulse, setSecondPulse] = useState(selectedDay ? String(resumeSession?.readings[1]?.pulseBpm ?? "") : "");
   const [symptoms, setSymptoms] = useState<BloodPressureEmergencySymptom[]>(
     resumeSession?.emergencySymptoms ?? [],
   );
@@ -1996,7 +2002,7 @@ function BloodPressureForm({
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
   const [savedPartial, setSavedPartial] = useState<BloodPressureSession | null>(
-    resumeSession ?? null,
+    selectedDay ? null : resumeSession ?? null,
   );
   const [clockNow, setClockNow] = useState(() => Date.now());
 
@@ -2114,6 +2120,24 @@ function BloodPressureForm({
       return;
     }
     const savedAt = new Date().toISOString();
+    if (selectedDay) {
+      const hasSecond = Boolean(secondSystolic || secondDiastolic || secondPulse);
+      const second = readingFromFields(secondSystolic, secondDiastolic, secondPulse);
+      if (hasSecond && !second) {
+        setMessage("Complete the second reading or leave all three fields empty.");
+        return;
+      }
+      const sameTime = resumeSession && toDateTimeLocal(new Date(resumeSession.measuredAt)) === measuredAt;
+      const readings: BloodPressureReading[] = [{ ...first, measuredAt: sameTime ? resumeSession.readings[0].measuredAt ?? iso : iso }];
+      if (second) readings.push({ ...second, measuredAt: sameTime ? resumeSession.readings[1]?.measuredAt : undefined });
+      const record = buildSession(readings, iso, savedAt);
+      if (!second) record.pairingClosedAt = resumeSession?.pairingClosedAt ?? savedAt;
+      setSaving(true);
+      try { await onAdd(record); }
+      catch (error) { setMessage(errorText(error)); }
+      finally { setSaving(false); }
+      return;
+    }
     const readingAt =
       Math.abs(new Date(iso).getTime() - now.getTime()) <= 15 * MINUTE_MS
         ? savedAt
@@ -2225,7 +2249,8 @@ function BloodPressureForm({
 
   return (
     <form id="bp-entry" onSubmit={submit} className="scroll-mt-4 rounded-lg bg-zinc-50 p-3 sm:p-4">
-      <h3 className="font-semibold text-zinc-950">Guided blood pressure session</h3>
+      <h3 className="font-semibold text-zinc-950">{selectedDay ? "Past blood pressure readings" : "Guided blood pressure session"}</h3>
+      {!selectedDay && <>
       <div className="mt-1 rounded-md border border-sky-200 bg-sky-50 p-3 text-xs leading-5 text-sky-900">
         For 30 minutes beforehand, avoid caffeine, alcohol, smoking, and exercise.
         Empty your bladder, then sit quietly for at least 5 minutes with back supported,
@@ -2247,7 +2272,7 @@ function BloodPressureForm({
           unusual bruising; never use an arm with a dialysis fistula, and ask your
           clinician which arm to use after lymph-node surgery, lymphoedema, or injury.
         </p>
-      </details>
+      </details></>}
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <label>
           <span className={LABEL_CLASS}>Session time (Iran time)</span>
@@ -2355,7 +2380,7 @@ function BloodPressureForm({
           <legend className="px-1 text-sm font-semibold text-zinc-800">
             Reading 2 — same arm, after ≥1 minute
           </legend>
-          {savedPartial ? (
+          {selectedDay ? <p className="text-xs text-zinc-600">Optional. Enter only an actual second reading.</p> : savedPartial ? (
             <p
               className={`mb-2 rounded px-2 py-1 text-xs font-semibold ${
                 secondReady
@@ -2385,7 +2410,7 @@ function BloodPressureForm({
                 inputMode="numeric"
                 min="50"
                 max="280"
-                disabled={!savedPartial || !secondReady || pairWindowExpired}
+                disabled={!selectedDay && (!savedPartial || !secondReady || pairWindowExpired)}
                 value={secondSystolic}
                 onChange={(event) => setSecondSystolic(event.target.value)}
                 placeholder="118"
@@ -2400,7 +2425,7 @@ function BloodPressureForm({
                 inputMode="numeric"
                 min="30"
                 max="180"
-                disabled={!savedPartial || !secondReady || pairWindowExpired}
+                disabled={!selectedDay && (!savedPartial || !secondReady || pairWindowExpired)}
                 value={secondDiastolic}
                 onChange={(event) => setSecondDiastolic(event.target.value)}
                 placeholder="78"
@@ -2419,7 +2444,7 @@ function BloodPressureForm({
                 max="240"
                 required
                 value={secondPulse}
-                disabled={!savedPartial || !secondReady || pairWindowExpired}
+                disabled={!selectedDay && (!savedPartial || !secondReady || pairWindowExpired)}
                 onChange={(event) => setSecondPulse(event.target.value)}
                 placeholder="72"
               />
@@ -2432,7 +2457,7 @@ function BloodPressureForm({
         {!savedPartial ? (
           <button className={PRIMARY_BUTTON_CLASS} type="submit" disabled={saving}>
             <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {saving ? "Saving…" : "Save reading 1 & start 60s"}
+            {saving ? "Saving…" : selectedDay ? "Save past readings" : "Save reading 1 & start 60s"}
           </button>
         ) : (
           <>
@@ -2703,15 +2728,19 @@ function BloodPressureForm({
 
 function DietForm({
   now,
+  initial,
+  selectedDay,
   onAdd,
 }: {
   now: Date;
+  initial?: DietCheckIn;
+  selectedDay?: string;
   onAdd: (checkIn: DietCheckIn) => MaybePromise;
 }) {
-  const [measuredAt, setMeasuredAt] = useState(() => toDateTimeLocal(now));
-  const [adherence, setAdherence] = useState<DietAdherence>("on-plan");
-  const [sodiumAware, setSodiumAware] = useState(false);
-  const [notes, setNotes] = useState("");
+  const [measuredAt, setMeasuredAt] = useState(() => initial && initial.measuredAt.includes("T") ? toDateTimeLocal(new Date(initial.measuredAt)) : selectedDay ? selectedDay + "T12:00" : toDateTimeLocal(now));
+  const [adherence, setAdherence] = useState<DietAdherence>(initial?.adherence ?? "on-plan");
+  const [sodiumAware, setSodiumAware] = useState(initial?.sodiumAware ?? false);
+  const [notes, setNotes] = useState(initial?.notes ?? "");
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -2835,15 +2864,19 @@ function DietForm({
 
 function WaistForm({
   now,
+  initial,
+  selectedDay,
   onAdd,
 }: {
   now: Date;
+  initial?: WaistEntry;
+  selectedDay?: string;
   onAdd: (entry: WaistEntry) => MaybePromise;
 }) {
-  const [value, setValue] = useState("");
-  const [measuredAt, setMeasuredAt] = useState(() => toDateTimeLocal(now));
-  const [method, setMethod] = useState<WaistMeasurementMethod>("midpoint");
-  const [notes, setNotes] = useState("");
+  const [value, setValue] = useState(String(initial?.waistCircumferenceCm ?? ""));
+  const [measuredAt, setMeasuredAt] = useState(() => initial && initial.measuredAt.includes("T") ? toDateTimeLocal(new Date(initial.measuredAt)) : selectedDay ? selectedDay + "T12:00" : toDateTimeLocal(now));
+  const [method, setMethod] = useState<WaistMeasurementMethod>(initial?.measurementMethod ?? "midpoint");
+  const [notes, setNotes] = useState(initial?.notes ?? "");
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -3091,11 +3124,13 @@ function createStrengthExerciseDraft(): StrengthExerciseDraft {
 function ExerciseSessionForm({
   now,
   onAdd,
+  selectedDay,
   editingSession,
   onCancelEdit,
 }: {
   now: Date;
   onAdd: (session: ExerciseSession) => MaybePromise;
+  selectedDay?: string;
   editingSession: ExerciseSession | null;
   onCancelEdit: () => void;
 }) {
@@ -3108,10 +3143,10 @@ function ExerciseSessionForm({
   const [endedAt, setEndedAt] = useState(() =>
     editingSession
       ? toDateTimeLocal(new Date(editingSession.endedAt))
-      : toDateTimeLocal(now),
+      : selectedDay ? selectedDay + "T12:00" : toDateTimeLocal(now),
   );
   const [endTimeEdited, setEndTimeEdited] = useState(
-    () => Boolean(editingSession),
+    () => Boolean(editingSession || selectedDay),
   );
   const endedAtInputId = useId();
   const [durationMinutes, setDurationMinutes] = useState(() =>
@@ -3529,7 +3564,7 @@ function ExerciseSessionForm({
             />
             <button
               type="button"
-              aria-label="Set exercise end time to now"
+              disabled={Boolean(selectedDay)} aria-label="Set exercise end time to now"
               className="min-h-11 w-full shrink-0 rounded-md border border-zinc-200 bg-white px-3 py-2.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 focus:outline-none focus:ring-2 focus:ring-emerald-100 sm:w-auto"
               onClick={() => {
                 setEndedAt(toDateTimeLocal(new Date()));
@@ -3967,19 +4002,29 @@ function ExerciseSessionForm({
 }
 
 function ActivityForm({
+  initial,
+  selectedDay,
   onAdd,
 }: {
+  initial?: ActivityCheckIn;
+  selectedDay?: string;
   onAdd: (entry: ActivityCheckIn) => MaybePromise;
 }) {
-  const [sedentaryHours, setSedentaryHours] = useState("");
-  const [conditioning, setConditioning] = useState<"better" | "same" | "worse">("same");
-  const [symptoms, setSymptoms] = useState("");
-  const [notes, setNotes] = useState("");
+  const [reviewTime, setReviewTime] = useState(() => initial
+    ? toDateTimeLocal(new Date(initial.measuredAt)) : selectedDay ? selectedDay + "T12:00" : "");
+  const [sedentaryHours, setSedentaryHours] = useState(String(initial?.sedentaryHoursPerDay ?? ""));
+  const [conditioning, setConditioning] = useState<"better" | "same" | "worse">(initial?.perceivedConditioning ?? "same");
+  const [symptoms, setSymptoms] = useState(String(initial?.symptoms ?? ""));
+  const [notes, setNotes] = useState(initial?.notes ?? "");
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (selectedDay && !toIsoTimestamp(reviewTime)) {
+      setMessage("Choose a valid review time.");
+      return;
+    }
     const sedentary = parseNumber(sedentaryHours);
     if (
       sedentaryHours.trim() &&
@@ -3993,7 +4038,7 @@ function ActivityForm({
     try {
       await onAdd({
         id: makeId("activity"),
-        measuredAt: savedAt,
+        measuredAt: selectedDay ? toIsoTimestamp(reviewTime)! : savedAt,
         careDayKey: careDayKeyForInstant(savedAt),
         sedentaryHoursPerDay: sedentary ?? undefined,
         perceivedConditioning: conditioning,
@@ -4016,6 +4061,10 @@ function ActivityForm({
   return (
     <form id="activity-context-form" onSubmit={submit} className="scroll-mt-4 rounded-lg bg-zinc-50 p-3 sm:p-4">
       <h3 className="font-semibold text-zinc-950">Weekly context reflection</h3>
+      {selectedDay && <label className="mt-3 block">
+        <span className={LABEL_CLASS}>Review time (Iran time)</span>
+        <input type="datetime-local" required className={INPUT_CLASS} value={reviewTime} onChange={event => setReviewTime(event.target.value)} />
+      </label>}
       <p className="mt-1 text-xs leading-5 text-zinc-600">Session minutes and strength days are calculated above from the raw log. This review captures sitting, conditioning, symptoms and barriers without creating a second source of truth.</p>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <label><span className={LABEL_CLASS}>Sitting hours/day</span><input className={INPUT_CLASS} type="number" inputMode="decimal" min="0" max="24" step="0.5" value={sedentaryHours} onChange={(event) => setSedentaryHours(event.target.value)} /></label>
@@ -6292,3 +6341,103 @@ export function HealthTracker({
 }
 
 export default HealthTracker;
+
+const pastSections = ["Weight", "Blood pressure", "Diet", "Waist", "Activity", "Exercise", "Sleep"] as const;
+type PastSection = typeof pastSections[number];
+type PastReading = WeightEntry | BloodPressureSession | DietCheckIn | WaistEntry | ActivityCheckIn;
+
+export function PastHealthCard(props: HealthTrackerProps) {
+  const { careDayKey: day, now } = props;
+  const [section, setSection] = useState<PastSection | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const onDay = (item: PastReading) => entryCareDayKey(item) === day;
+  const weights = props.weightEntries.filter(onDay);
+  const pressure = props.bloodPressureSessions.filter(onDay);
+  const diets = props.dietCheckIns.filter(onDay);
+  const waists = props.waistEntries.filter(onDay);
+  const activity = props.activityCheckIns.filter(onDay);
+  const exercises = props.exerciseSessions.filter(item => localDateKey(item.endedAt) === day);
+  const sleep = props.sleepSessions.filter(item => item.endedAt && localDateKey(item.startedAt) <= day && localDateKey(new Date(Date.parse(item.endedAt) - 1)) >= day);
+  const rows = {
+    Weight: weights.map(item => ({ id: item.id, text: item.weightKg + " kg", time: item.measuredAt })),
+    "Blood pressure": pressure.map(item => ({ id: item.id, text: item.readings.map(r => r.systolic + "/" + r.diastolic).join(" · "), time: item.measuredAt })),
+    Diet: diets.map(item => ({ id: item.id, text: item.adherence, time: item.measuredAt })),
+    Waist: waists.map(item => ({ id: item.id, text: item.waistCircumferenceCm + " cm", time: item.measuredAt })),
+    Activity: activity.map(item => ({ id: item.id, text: item.perceivedConditioning ?? "Activity", time: item.measuredAt })),
+    Exercise: exercises.map(item => ({ id: item.id, text: item.activityType + " · " + item.durationMinutes + " min", time: item.endedAt })),
+    Sleep: sleep.map(item => ({ id: item.id, text: item.kind, time: item.startedAt })),
+  };
+  const close = () => { setSection(null); setEditing(null); };
+  const find = <T extends {id: string},>(items: T[]) => items.find(item => item.id === editing);
+  function save<T extends PastReading>(items: T[], apply: (item: T) => MaybePromise) {
+    return async (value: T) => {
+      const original = find(items);
+      if (editing && !original) throw new Error("This record changed. Reopen the day.");
+      if (careDayKeyForInstant(value.measuredAt) !== day || Date.parse(value.measuredAt) > Date.now()) {
+        throw new Error("Choose a time within this care day, noon to noon in Iran.");
+      }
+      const next = { ...original, ...value, careDayKey: day };
+      if (original) {
+        next.id = original.id;
+        next.createdAt = original.createdAt;
+        if (original.measuredAt.includes("T") && toDateTimeLocal(new Date(original.measuredAt)) === toDateTimeLocal(new Date(value.measuredAt))) {
+          next.measuredAt = original.measuredAt;
+        }
+        if ("measuredAtPrecision" in original && original.measuredAtPrecision === "date" &&
+            "measuredAtPrecision" in next && toDateTimeLocal(new Date(value.measuredAt)) === day + "T12:00") {
+          next.measuredAt = original.measuredAt;
+          next.measuredAtPrecision = "date";
+        }
+        if ("readings" in next && next.readings.length > 1) delete next.pairingClosedAt;
+      }
+      await apply(next);
+      close();
+    };
+  }
+  const common = { now, selectedDay: day };
+  return (
+    <section className="mb-3 rounded-2xl border border-sky-200 bg-gradient-to-br from-white to-sky-50 p-4 shadow-sm">
+      <h2 className="flex items-center gap-2 font-semibold text-zinc-950">
+        <HeartPulse className="size-5 text-sky-700" /> Health check-in · {day}
+      </h2>
+      <p className="mt-1 text-sm text-zinc-600">Select a category to add or edit a record.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {pastSections.map(name => (
+          <button key={name} type="button" aria-pressed={section === name}
+            className="min-h-11 rounded-xl border border-sky-200 bg-white px-3 text-sm font-semibold text-sky-900 aria-pressed:bg-sky-800 aria-pressed:text-white"
+            onClick={() => { setSection(section === name ? null : name); setEditing(null); }}>
+            {name} · {rows[name].length}
+          </button>
+        ))}
+      </div>
+      {section && <div className="mt-4 space-y-3" key={section + (editing ?? "new")}>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-semibold">{editing ? "Edit" : "Log"} {section}</h3>
+          <button type="button" className="min-h-11 px-3 font-semibold text-sky-900" onClick={close}>Close</button>
+        </div>
+        {section !== "Sleep" && rows[section].map(row => (
+          <button key={row.id} type="button" className="flex min-h-11 w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-100 bg-white p-3 text-left text-sm"
+            onClick={() => setEditing(editing === row.id ? null : row.id)}>
+            <span>{row.text} · {row.time.includes("T") ? formatDateTime(row.time) : row.time}</span>
+            <strong className="text-sky-800">{editing === row.id ? "Cancel edit" : "Edit"}</strong>
+          </button>
+        ))}
+        <p className="text-sm text-slate-600">{section === "Exercise" || section === "Sleep"
+          ? "Use actual calendar dates and times in Iran."
+          : "Care day · noon to noon in Iran. Check the measurement time before saving."}</p>
+        {section === "Weight" && <WeightForm {...common} initial={find(weights)} onAdd={save(weights, props.onAddWeight)} />}
+        {section === "Blood pressure" && <BloodPressureForm {...common} settings={props.settings} resumeSession={find(pressure)} onAdd={save(pressure, props.onAddBloodPressure)} />}
+        {section === "Diet" && <DietForm {...common} initial={find(diets)} onAdd={save(diets, props.onAddDiet)} />}
+        {section === "Waist" && <WaistForm {...common} initial={find(waists)} onAdd={save(waists, props.onAddWaist)} />}
+        {section === "Activity" && <ActivityForm selectedDay={day} initial={find(activity)} onAdd={save(activity, props.onAddActivity)} />}
+        {section === "Exercise" && <ExerciseSessionForm {...common} editingSession={find(exercises) ?? null}
+          onCancelEdit={close} onAdd={async item => {
+            if (localDateKey(item.endedAt) !== day || Date.parse(item.endedAt) > Date.now()) throw new Error("Choose an end time on the selected date.");
+            if (editing && editing !== item.id) throw new Error("Reopen the changed session.");
+            await props.onAddExerciseSession(item);
+          }} />}
+        {section === "Sleep" && <SleepTracker selectedDay={day} sessions={props.sleepSessions} now={now} onSave={props.onSaveSleepSession} />}
+      </div>}
+    </section>
+  );
+}

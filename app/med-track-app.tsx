@@ -40,7 +40,7 @@ import type { Dispatch, FormEvent, ReactNode, SetStateAction } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { MedTrackLoading } from "./med-track-loading";
-import HealthTracker from "./health-tracker";
+import HealthTracker, { PastHealthCard } from "./health-tracker";
 import {
   createLegacyCareDayState,
   normalizeCareDayState,
@@ -4870,6 +4870,34 @@ export default function MedTrackApp() {
 
           {activeTab === "dashboard" && (
             <DashboardView
+              pastHealth={pastDay ? (<PastHealthCard
+                careDayKey={dashboardDay}
+                weightEntries={healthData.weightEntries}
+                bloodPressureSessions={healthData.bloodPressureSessions}
+                dietCheckIns={healthData.dietCheckIns}
+                waistEntries={healthData.waistEntries}
+                activityCheckIns={healthData.activityCheckIns}
+                exerciseSessions={healthData.exerciseSessions}
+                sleepSessions={healthData.sleepSessions}
+                profile={healthData.profile}
+                settings={healthData.settings}
+                now={today}
+                onAddWeight={handleAddWeight}
+                onDeleteWeight={handleDeleteWeight}
+                onAddBloodPressure={handleAddBloodPressure}
+                onDeleteBloodPressure={handleDeleteBloodPressure}
+                onAddDiet={handleAddDietCheckIn}
+                onDeleteDiet={handleDeleteDietCheckIn}
+                onAddWaist={handleAddWaist}
+                onDeleteWaist={handleDeleteWaist}
+                onAddActivity={handleAddActivityCheckIn}
+                onDeleteActivity={handleDeleteActivityCheckIn}
+                onAddExerciseSession={handleAddExerciseSession}
+                onDeleteExerciseSession={handleDeleteExerciseSession}
+                onSaveSleepSession={handleSaveSleepSession}
+                onUpdateProfile={handleUpdateHealthProfile}
+                onUpdateSettings={handleUpdateHealthSettings}
+              />) : null}
               skipControls={medications.filter(med => med.schedule.catchUpUntilNextScheduledDay &&
                 isMedicationTrackableOnDate(med, dashboardDay)).map(med => {
                 const doseDay = isMedicationScheduledOnCareDay(med, dashboardDay)
@@ -5484,6 +5512,7 @@ function groupChecklist(todayMedications: TodayMedication[], routineCategories: 
 }
 
 function DashboardView({
+  pastHealth,
   skipControls,
   historical,
   activeMedicationCount,
@@ -5511,6 +5540,7 @@ function DashboardView({
   onOpenHealth,
   onEndCareDay,
 }: {
+  pastHealth: ReactNode;
   skipControls: ReactNode;
   historical: boolean;
   activeMedicationCount: number;
@@ -5631,7 +5661,7 @@ function DashboardView({
       />
 
       {skipControls}
-      {!historical && <DashboardHealthCard
+      {historical ? pastHealth : <DashboardHealthCard
         healthData={healthData}
         now={now}
         careDayKey={careDayKey}

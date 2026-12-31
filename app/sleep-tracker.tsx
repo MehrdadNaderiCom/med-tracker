@@ -68,10 +68,12 @@ const displayTime = (value: string) =>
   }) ?? value;
 
 export default function SleepTracker({
+  selectedDay,
   sessions,
   now,
   onSave,
 }: {
+  selectedDay?: string;
   sessions: SleepSession[];
   now: Date;
   onSave: (session: SleepSession) => void | Promise<void>;
@@ -117,8 +119,9 @@ export default function SleepTracker({
       : sleepDayWindow(
           getTrailingTehranDateKeys(dateKey, Number(range))[0],
         )!.start.getTime();
+  const windowForDay = selectedDay ? sleepDayWindow(selectedDay) : null;
   const history = sessions
-    .filter((s) => !s.endedAt || Date.parse(s.endedAt) > rangeStart)
+    .filter((s) => windowForDay ? s.endedAt && Date.parse(s.endedAt) > windowForDay.start.getTime() && Date.parse(s.startedAt) < windowForDay.end.getTime() : !s.endedAt || Date.parse(s.endedAt) > rangeStart)
     .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
   const recentWake = sessions
     .filter(
@@ -167,6 +170,11 @@ export default function SleepTracker({
 
   async function persist(session: SleepSession) {
     if (savingRef.current) return false;
+    if (windowForDay && (!session.endedAt || Date.parse(session.startedAt) >= windowForDay.end.getTime() ||
+        Date.parse(session.endedAt) <= windowForDay.start.getTime())) {
+      setError("Enter a completed sleep episode overlapping the selected date.");
+      return false;
+    }
     const issue = validateSleepSession(session, sessions, new Date());
     if (issue) {
       setError(issue);
@@ -271,6 +279,7 @@ export default function SleepTracker({
           Log past sleep
         </button>
       </div>
+      {!selectedDay && <>
       <div className="mt-4 rounded-lg border border-indigo-100 bg-indigo-50 p-3">
         {active.length ? (
           <div className="space-y-3">
@@ -458,6 +467,7 @@ export default function SleepTracker({
           </div>
         </div>
       ) : null}
+      </>}
       {message ? (
         <p role="status" className="mt-3 text-sm text-emerald-700">
           {message}
@@ -554,6 +564,7 @@ export default function SleepTracker({
               <input
                 type="checkbox"
                 className="h-4 w-4 accent-indigo-600"
+                disabled={Boolean(selectedDay)}
                 checked={draft.ongoing}
                 onChange={(e) => field("ongoing", e.target.checked)}
               />
@@ -601,7 +612,7 @@ export default function SleepTracker({
             <Clock3 className="h-4 w-4" aria-hidden="true" />
             Sleep history
           </h3>
-          <label className="flex items-center gap-2 text-sm text-zinc-600">
+          <label className={selectedDay ? "hidden" : "flex items-center gap-2 text-sm text-zinc-600"}>
             Show
             <select
               className="min-h-11 rounded-md border border-zinc-200 bg-white px-2"
@@ -669,8 +680,7 @@ export default function SleepTracker({
             ))
           ) : (
             <p className="rounded-lg bg-zinc-50 p-4 text-sm text-zinc-500">
-              No sleep episodes recorded in this range. Add an episode or start
-              sleeping now.
+              No sleep episodes recorded in this range.
             </p>
           )}
         </div>
