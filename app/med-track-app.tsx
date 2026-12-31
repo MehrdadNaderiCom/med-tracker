@@ -57,6 +57,7 @@ import {
   nextCareDayKeyAfterManualEnd,
 } from "./health-schedule";
 import {
+  findPreviousScheduledCareDay,
   isMedicationScheduledOnCareDay,
   resolveMedicationPresenceOnCareDay,
 } from "./medication-due";
@@ -132,6 +133,7 @@ type TodayMedication = {
   order: number | null;
   routineCategoryId: string | null;
   isTaken: boolean;
+  skipLogId?: string;
   takenLogId: string | null;
   lapseLogId: string | null;
   lapseRecordedAt: string | null;
@@ -193,6 +195,7 @@ type ReportEntryDetail = {
   categoryId: string;
   scheduleLabel: string;
   isTaken: boolean;
+  skipped?: boolean;
   hasLapse: boolean;
 };
 
@@ -1117,6 +1120,7 @@ function mergeSyncData(
       // Once a log ID is a negative event, a stale client must not reinterpret
       // the same immutable record as a successful completion.
       status:
+        log.status === "skipped" || localLog?.status === "skipped" ? "skipped" :
         log.status === "lapse" || localLog?.status === "lapse"
           ? "lapse"
           : "taken",
@@ -1776,7 +1780,10 @@ function normalizeIntakeLog(value: unknown): IntakeLog | null {
     takenAt,
     date:
       normalizeOptionalDateKey(value.date) ?? careDayKeyForInstant(takenAt),
-    status: value.status === "lapse" ? "lapse" : "taken",
+    status: value.status === "skipped" ||
+      (String(value.medicationName).startsWith("Hibiclens") &&
+       String(value.notes).startsWith("This scheduled dose was intentionally skipped."))
+      ? "skipped" : value.status === "lapse" ? "lapse" : "taken",
     notes:
       typeof value.notes === "string" && value.notes.length > 0
         ? value.notes
@@ -2033,7 +2040,7 @@ function isAvoidanceEntry(entry: TodayMedication) {
 }
 
 function isEntryResolved(entry: TodayMedication) {
-  return entry.isTaken || Boolean(entry.lapseLogId);
+  return entry.isTaken || Boolean(entry.lapseLogId || entry.skipLogId);
 }
 
 function getIntakeLogCareDayKey(log: IntakeLog) {
@@ -2161,6 +2168,7 @@ function buildMedicationEntriesForDate(
         order: getMedicationOrder(medication),
         routineCategoryId: getMedicationRoutineCategoryId(medication),
         isTaken,
+        skipLogId: matchingLogs.find(log => log.status === "skipped")?.id,
         takenLogId:
           sameDayTakenLog?.id ??
           (presence.kind === "scheduled" ? completionLog?.id ?? null : null),
@@ -2285,6 +2293,7 @@ function buildReportEntryDetail(
     categoryId: entry.medication.category,
     scheduleLabel: getEntryScheduleLabel(entry, routineCategories),
     isTaken: entry.isTaken,
+    skipped: Boolean(entry.skipLogId),
     hasLapse: Boolean(entry.lapseLogId),
   };
 }
@@ -4535,6 +4544,26 @@ export default function MedTrackApp() {
     toast.success("Hookah check-in moved back to pending");
   }
 
+  function skipDose(entry: TodayMedication) {
+    const doseDay = entry.catchUpFromDateKey ?? entry.dateKey;
+    const med = entry.medication;
+    if (!med.schedule.catchUpUntilNextScheduledDay || isEntryResolved(entry) ||
+        !isMedicationScheduledOnCareDay(med, doseDay) ||
+        logs.some(log => log.medicationId === med.id && getIntakeLogCareDayKey(log) === doseDay)) return;
+    if (!window.confirm(`Skip ${med.name} for ${formatCareDayDate(doseDay)}? Reminders resume at the next scheduled dose.`)) return;
+    const log: IntakeLog = {
+      id: createId(), medicationId: med.id, medicationName: med.name,
+      dosage: med.dosage, unit: med.unit, category: med.category,
+      scheduleType: "ordered", scheduledTime: null, order: entry.order ?? 1,
+      routineCategoryId: entry.routineCategoryId ?? DEFAULT_ROUTINE_CATEGORY_ID,
+      routineCategoryName: getRoutineCategoryOption(routineCategories, entry.routineCategoryId).name,
+      date: doseDay, takenAt: new Date().toISOString(), status: "skipped",
+      notes: "This scheduled dose was intentionally skipped. Reminders resume at the next scheduled dose.",
+    };
+    setLogs(current => [log, ...current]);
+    toast.success("Skipped this dose only");
+  }
+
   function undoPastEntries(entries: TodayMedication[]) {
     if (!pastDay || !entries.length) return;
     const ids = entries.map(entry => entry.lapseLogId ?? entry.takenLogId);
@@ -4841,6 +4870,26 @@ export default function MedTrackApp() {
 
           {activeTab === "dashboard" && (
             <DashboardView
+              skipControls={medications.filter(med => med.schedule.catchUpUntilNextScheduledDay &&
+                isMedicationTrackableOnDate(med, dashboardDay)).map(med => {
+                const doseDay = isMedicationScheduledOnCareDay(med, dashboardDay)
+                  ? dashboardDay : findPreviousScheduledCareDay(med, dashboardDay);
+                const skip = logs.find(log => log.medicationId === med.id && log.status === "skipped" &&
+                  getIntakeLogCareDayKey(log) === doseDay);
+                const entry = dashboardEntries.find(item => item.medication.id === med.id);
+                if (!doseDay || (!skip && (!entry || isEntryResolved(entry)))) return null;
+                return (
+                  <div key={med.id} className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+                    <div className="text-sm text-amber-950"><strong>{med.name}</strong>
+                      <p>{skip ? "Skipped" : "Scheduled"} · {formatCareDayDate(doseDay)}</p>
+                    </div>
+                    <button type="button" className="min-h-11 rounded-xl border border-amber-300 bg-white px-4 text-sm font-semibold text-amber-950"
+                      onClick={() => skip ? handleDeleteLog(skip) : entry && skipDose(entry)}>
+                      {skip ? "Undo skip" : "Skip this dose"}
+                    </button>
+                  </div>
+                );
+              })}
               key={dashboardDay}
               historical={Boolean(pastDay)}
               activeMedicationCount={pastDay ? medications.filter(item => isMedicationTrackableOnDate(item, pastDay)).length : activeMedications.length}
@@ -5385,7 +5434,7 @@ function groupChecklist(todayMedications: TodayMedication[], routineCategories: 
     todayMedications
       .filter(
         (entry) =>
-          entry.scheduleType === "ordered" && !isAvoidanceEntry(entry),
+          entry.scheduleType === "ordered" && !isAvoidanceEntry(entry) && !entry.skipLogId,
       )
       .forEach((entry) => {
         const order = entry.order ?? 1;
@@ -5435,6 +5484,7 @@ function groupChecklist(todayMedications: TodayMedication[], routineCategories: 
 }
 
 function DashboardView({
+  skipControls,
   historical,
   activeMedicationCount,
   todayMedications,
@@ -5461,6 +5511,7 @@ function DashboardView({
   onOpenHealth,
   onEndCareDay,
 }: {
+  skipControls: ReactNode;
   historical: boolean;
   activeMedicationCount: number;
   todayMedications: TodayMedication[];
@@ -5542,7 +5593,7 @@ function DashboardView({
   const completedChecklistCount =
     completedTimedMedications.length + completedOrderedCount;
   const resolvedTodayCount = takenTodayCount +
-    avoidanceEntries.filter((entry) => Boolean(entry.lapseLogId)).length;
+    todayMedications.filter(entry => entry.lapseLogId || entry.skipLogId).length;
   const hasPendingChecklistItems =
     pendingTimedMedications.length > 0 || pendingOrderedSections.length > 0;
   const completionRate =
@@ -5579,6 +5630,7 @@ function DashboardView({
         )}
       />
 
+      {skipControls}
       {!historical && <DashboardHealthCard
         healthData={healthData}
         now={now}
@@ -6918,11 +6970,11 @@ function HistoryView({
                   {isEntryResolved(entry) ? (
                     <>
                       <span className={entry.lapseLogId ? "text-rose-700" : "text-emerald-700"}>
-                        {entry.lapseLogId ? "Hookah used" : isAvoidanceEntry(entry) ? "Hookah-free" : "Done"}
+                        {entry.skipLogId ? "Skipped" : entry.lapseLogId ? "Hookah used" : isAvoidanceEntry(entry) ? "Hookah-free" : "Done"}
                       </span>
                       <button type="button" className="min-h-11 rounded-xl border border-rose-200 px-3 text-rose-700"
                         onClick={() => {
-                          const log = logs.find(item => item.id === (entry.lapseLogId ?? entry.takenLogId));
+                          const log = logs.find(item => item.id === (entry.skipLogId ?? entry.lapseLogId ?? entry.takenLogId));
                           if (!log) return toast.error("Review the original entry in Activity Logs.");
                           if (getIntakeLogCareDayKey(log) !== selectedDate) {
                             toast.info(`This was logged on ${formatCareDayDate(getIntakeLogCareDayKey(log))}. Edit it on that date.`);
@@ -7017,6 +7069,7 @@ function HistoryView({
                         categoryId={log.category}
                         categories={categories}
                       />
+                      {log.status === "skipped" && <strong className="text-amber-800">Skipped</strong>}
                       {isLapse && (
                         <span className="rounded-md bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800">
                           Hookah use recorded
@@ -7661,7 +7714,7 @@ function ReportsView({
                             lapseEntries.length === 1 ? "event" : "events"
                           }`
                         : ""
-                    } · ${missedEntries.length} unrecorded · ${day.rate}%`;
+                    } · ${missedEntries.length} skipped or unrecorded · ${day.rate}%`;
 
               return (
                 <article
@@ -7757,7 +7810,7 @@ function ReportsView({
 
                           <div>
                             <h3 className="mb-2 text-xs font-semibold uppercase tracking-normal text-amber-700">
-                              Not recorded ({missedEntries.length})
+                              Skipped or not recorded ({missedEntries.length})
                             </h3>
                             {missedEntries.length === 0 ? (
                               <p className="rounded-md bg-emerald-50 p-3 text-sm font-medium text-emerald-800">
@@ -8005,7 +8058,7 @@ function ReportEntryRow({
         ) : (
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         )}
-        {entry.hasLapse
+        {entry.skipped ? "Skipped" : entry.hasLapse
           ? "Hookah use recorded"
           : entry.isTaken
             ? "Done"

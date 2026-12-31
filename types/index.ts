@@ -19,7 +19,7 @@ export type WeekDay =
 
 export type MedicationScheduleType = "timed" | "ordered";
 export type MedicationTrackingMode = "completion" | "avoidance";
-export type IntakeLogStatus = "taken" | "lapse";
+export type IntakeLogStatus = "taken" | "lapse" | "skipped";
 export type MedicationDayMode =
   | "daily"
   | "weekdays"

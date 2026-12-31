@@ -173,6 +173,10 @@ export function resolveMedicationPresenceOnCareDay(
     previous,
     next,
   );
+  if (logs.some(log => log.medicationId === medication.id &&
+      log.status === "skipped" && intakeLogCareDayKey(log) === previous)) {
+    return { kind: "hidden" };
+  }
   if (completionLogs.length > 0) {
     return { kind: "hidden" };
   }

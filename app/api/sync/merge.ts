@@ -60,7 +60,7 @@ function mergeItemsById(
 }
 
 function isIntakeLogStatus(value: unknown) {
-  return value === "taken" || value === "lapse";
+  return value === "skipped" || value === "taken" || value === "lapse";
 }
 
 function mergeLogsById(

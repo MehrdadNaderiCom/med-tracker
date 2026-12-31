@@ -214,3 +214,14 @@ test("catch-up flag off never carries overdue days", () => {
     "hidden",
   );
 });
+
+test("skip suppresses catch-up only until the next scheduled dose", () => {
+  const med = hibiclens();
+  const logs = [{ ...takenLog("2026-12-29"), status: "skipped" }];
+  const at = day => resolveMedicationPresenceOnCareDay(med, day, logs);
+  assert.equal(at("2026-12-29").isTaken, false);
+  assert.equal(at("2026-12-31").kind, "hidden");
+  assert.equal(at("2027-01-01").kind, "scheduled");
+  assert.equal(at("2027-01-01").isTaken, false);
+  assert.equal(at("2027-01-02").kind, "catch-up");
+});
